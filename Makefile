@@ -21,7 +21,13 @@ format:
 
 format-check:
 	$(FOURMOLU) --mode check src app test
-	set -o pipefail; awk '/^```haskell$$/ { if (blocks++) print ""; code = 1; next } /^```$$/ { code = 0 } code' README.md | $(FOURMOLU) --mode check --ghc-opt=-XGHC2024 --stdin-input-file README.hs
+	# dash, которым /bin/sh является в Ubuntu, не принимает pipefail.
+	tmp=$$(mktemp) || exit 1; \
+	awk '/^```haskell$$/ { if (blocks++) print ""; code = 1; next } /^```$$/ { code = 0 } code' README.md > "$$tmp" || { rc=$$?; rm -f "$$tmp"; exit $$rc; }; \
+	$(FOURMOLU) --mode check --ghc-opt=-XGHC2024 --stdin-input-file README.hs < "$$tmp"; \
+	rc=$$?; \
+	rm -f "$$tmp"; \
+	exit $$rc
 
 check: format-check lint test
 
