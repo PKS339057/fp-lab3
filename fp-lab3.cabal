@@ -1,0 +1,30 @@
+cabal-version: 3.16
+name: fp-lab3
+version: 0.1.0.0
+synopsis: Потоковая интерполяция
+build-type: Simple
+
+common defaults
+  default-language: GHC2024
+  ghc-options: -Wall -Wextra -Werror
+  build-depends: base >= 4.22 && < 4.23
+
+library
+  import: defaults
+  hs-source-dirs: src
+  exposed-modules:
+    Interpolation
+    Stream
+
+executable fp-lab3
+  import: defaults
+  hs-source-dirs: app
+  main-is: Main.hs
+  build-depends: fp-lab3
+
+test-suite fp-lab3-test
+  import: defaults
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Spec.hs
+  build-depends: fp-lab3
