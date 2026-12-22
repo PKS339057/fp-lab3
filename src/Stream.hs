@@ -1,130 +1,79 @@
--- Генерация сетки и сдвиг ограниченного окна. Прошлые окна не хранятся.
-module Stream (
-  Method (..),
-  Output (..),
-  Outcome (..),
-  StreamState,
-  initial,
-  pushPoint,
-  finish,
-) where
+module Stream (Mode (..), Method (..), Output (..), Stream, initial, pushPoint, finish) where
 
-import Interpolation (LocalSpline, Point (..), linearAt, spline2, spline3, spline4, splineAt)
+import Interpolation (Curve, Point (..), linearAt, spline3, spline4)
 
-data Method = Linear | Spline
-  deriving (Eq, Show)
+data Mode = LinearOnly | SplineOnly | Both deriving (Eq)
 
-data Output = Output Method Rational Rational
+data Method = Linear | Spline deriving (Eq, Show)
 
-data Outcome = NeedPoints | Ready [Output]
+data Output = Output Method Rational Rational deriving (Eq, Show)
 
-data LinearState
-  = LinWait
-  | LinHold !Point
-  | LinRun !Point !Rational
+data Stream
+  = Empty Mode Rational
+  | One Mode Rational Point
+  | Running Rational !Line !Window
 
--- S0..S3 — ещё не собрано четыре узла. S4 — текущее окно и уже найденные моменты.
-data SplineState
-  = S0
-  | S1 !Point
-  | S2 !Point !Point
-  | S3 !Point !Point !Point
-  | S4 !Point !Point !Point !Point !LocalSpline !Rational
+data Line = NoLine | From Point !Rational
 
-data StreamState = StreamState
-  { stStep :: !Rational
-  , stLinear :: Maybe LinearState
-  , stSpline :: Maybe SplineState
-  }
+-- Для сдвига достаточно трёх последних узлов. Кривая нужна на случай EOF.
+data Window
+  = NoSpline
+  | Two Point Point
+  | Three Point Point Point
+  | Full Point Point Point !Rational Curve
 
-initial :: Bool -> Bool -> Rational -> StreamState
-initial linearOn splineOn stepSize =
-  StreamState
-    { stStep = stepSize
-    , stLinear = if linearOn then Just LinWait else Nothing
-    , stSpline = if splineOn then Just S0 else Nothing
-    }
+-- Шаг положителен, точки поступают в порядке возрастания x.
+initial :: Mode -> Rational -> Stream
+initial = Empty
 
-pushPoint :: Point -> StreamState -> (StreamState, [Output])
-pushPoint point state =
-  let (linearState, linearOut) = apply (pushLinear (stStep state) point) (stLinear state)
-      (splineState, splineOut) = apply (pushSpline (stStep state) point) (stSpline state)
-   in (state{stLinear = linearState, stSpline = splineState}, linearOut ++ splineOut)
+pushPoint :: Point -> Stream -> (Stream, [Output])
+pushPoint a (Empty mode step) = (One mode step a, [])
+pushPoint b (One mode step a) =
+  let line = if mode == SplineOnly then NoLine else From a (px a)
+      window = if mode == LinearOnly then NoSpline else Two a b
+      (nextLine, out) = pushLine step b line
+   in (Running step nextLine window, out)
+pushPoint point (Running step line window) =
+  let (nextLine, linearOut) = pushLine step point line
+      (nextWindow, splineOut) = pushSpline step point window
+   in (Running step nextLine nextWindow, linearOut ++ splineOut)
 
--- Линейный метод к EOF уже дошёл до последнего узла, добавлять там нечего.
-finish :: StreamState -> Outcome
-finish state
-  | needPoints state = NeedPoints
-  | otherwise = Ready (splineTail state)
+pushLine :: Rational -> Point -> Line -> (Line, [Output])
+pushLine _ _ NoLine = (NoLine, [])
+pushLine step b (From a start) =
+  let (next, out) = sample Linear (linearAt a b) step start (px b)
+   in (From b next, out)
 
-apply :: (s -> (s, [Output])) -> Maybe s -> (Maybe s, [Output])
-apply _ Nothing = (Nothing, [])
-apply f (Just current) =
-  let (next, out) = f current
-   in (Just next, out)
-
-pushLinear :: Rational -> Point -> LinearState -> (LinearState, [Output])
-pushLinear _ point LinWait = (LinHold point, [])
-pushLinear stepSize point (LinHold previous) = emitLinear stepSize previous point (px previous)
-pushLinear stepSize point (LinRun previous nextX) = emitLinear stepSize previous point nextX
-
-emitLinear :: Rational -> Point -> Point -> Rational -> (LinearState, [Output])
-emitLinear stepSize previous point nextX =
-  let (xs, nextX') = gridUntil nextX stepSize (px point)
-   in (LinRun point nextX', mapOut Linear (linearAt previous point) xs)
-
-pushSpline :: Rational -> Point -> SplineState -> (SplineState, [Output])
-pushSpline _ point S0 = (S1 point, [])
-pushSpline _ point (S1 a) = (S2 a point, [])
-pushSpline _ point (S2 a b) = (S3 a b point, [])
-pushSpline stepSize point (S3 a b c) =
-  let prepared = spline4 a b c point
-      -- Первое окно закрывает левый край до третьего узла включительно.
-      (xs, nextX) = gridUntil (px a) stepSize (px c)
-   in (S4 a b c point prepared nextX, mapOut Spline (splineAt prepared) xs)
-pushSpline stepSize point (S4 _ b c d _ nextX) =
-  let prepared = spline4 b c d point
-      -- Сдвиг на один узел: печатаем только новую центральную часть (c, d].
-      (xs, nextX') = gridUntil nextX stepSize (px d)
-   in (S4 b c d point prepared nextX', mapOut Spline (splineAt prepared) xs)
-
-splineTail :: StreamState -> [Output]
-splineTail state = case stSpline state of
-  Just (S2 a b) ->
-    let prepared = spline2 a b
-        (xs, _) = gridUntil (px a) (stStep state) (px b)
-     in mapOut Spline (splineAt prepared) xs
-  Just (S3 a b c) ->
-    let prepared = spline3 a b c
-        (xs, _) = gridUntil (px a) (stStep state) (px c)
-     in mapOut Spline (splineAt prepared) xs
-  Just (S4 _ _ _ d prepared nextX) ->
-    let (xs, _) = gridUntil nextX (stStep state) (px d)
-     in mapOut Spline (splineAt prepared) xs
-  _ -> []
-
-needPoints :: StreamState -> Bool
-needPoints state = case (stLinear state, stSpline state) of
-  (Just LinWait, _) -> True
-  (Just (LinHold _), _) -> True
-  (_, Just S0) -> True
-  (_, Just (S1 _)) -> True
-  (Nothing, Nothing) -> True
-  _ -> False
-
-mapOut :: Method -> (Rational -> Rational) -> [Rational] -> [Output]
-mapOut method f xs = [Output method x (f x) | x <- xs]
-
--- Точки x, x+step, ... не правее limit и первая координата сетки за limit.
--- Пустой промежуток сразу возвращает прежний курсор.
-gridUntil :: Rational -> Rational -> Rational -> ([Rational], Rational)
-gridUntil nextX stepSize limit
-  | nextX > limit = ([], nextX)
-  | otherwise =
-      let count = floor ((limit - nextX) / stepSize) + 1
-          advanced = nextX + fromInteger count * stepSize
-          xs = takeGrid count nextX
-       in advanced `seq` (xs, advanced)
+pushSpline :: Rational -> Point -> Window -> (Window, [Output])
+pushSpline step point window = case window of
+  NoSpline -> (NoSpline, [])
+  Two a b -> (Three a b point, [])
+  Three a b c -> slide (px a) a b c
+  Full b c d start _ -> slide start b c d
  where
-  takeGrid 0 _ = []
-  takeGrid n x = x : takeGrid (n - 1) (x + stepSize)
+  slide start a b c =
+    let curve = spline4 a b c point
+        (next, out) = sample Spline curve step start (px c)
+     in (Full b c point next curve, out)
+
+-- Линейный метод уже дошёл до последнего узла. У сплайна остаётся правый край.
+finish :: Stream -> Maybe [Output]
+finish Empty{} = Nothing
+finish One{} = Nothing
+finish (Running step _ window) = Just $ case window of
+  NoSpline -> []
+  Two a b -> remaining (linearAt a b) (px a) b
+  Three a b c -> remaining (spline3 a b c) (px a) c
+  Full _ _ d start curve -> remaining curve start d
+ where
+  remaining curve start end = snd (sample Spline curve step start (px end))
+
+-- Считаем первую координату за границей, не проходя для этого весь список.
+sample :: Method -> Curve -> Rational -> Rational -> Rational -> (Rational, [Output])
+sample method curve step start limit
+  | start > limit = (start, [])
+  | otherwise =
+      let count = floor ((limit - start) / step) + 1
+          at k = start + fromInteger k * step
+          points = [Output method x (curve x) | k <- [0 .. count - 1], let x = at k]
+       in (at count, points)

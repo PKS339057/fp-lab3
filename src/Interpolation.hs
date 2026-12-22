@@ -1,91 +1,50 @@
--- Линейный отрезок и локальный натуральный кубический сплайн.
-module Interpolation (
-  Point (..),
-  LocalSpline,
-  linearAt,
-  spline2,
-  spline3,
-  spline4,
-  splineAt,
-) where
+module Interpolation (Point (..), Curve, linearAt, spline3, spline4) where
 
-data Point = Point
-  { px :: !Rational
-  , py :: !Rational
-  }
+data Point = Point {px :: !Rational, py :: !Rational}
 
-data Segment = Segment
-  { segLeft :: !Point
-  , segRight :: !Point
-  , segMLeft :: !Rational
-  , segMRight :: !Rational
-  }
-
--- Хорда — вырожденный сплайн из двух узлов. Cubic2 и Cubic3 уже содержат моменты.
-data LocalSpline
-  = Chord !Point !Point
-  | Cubic2 !Segment !Segment
-  | Cubic3 !Segment !Segment !Segment
-
-linearAt :: Point -> Point -> Rational -> Rational
-linearAt (Point xA yA) (Point xB yB) x =
-  yA + (yB - yA) * (x - xA) / (xB - xA)
-
--- Два узла не задают кривизну: натуральное условие оставляет хорду.
-spline2 :: Point -> Point -> LocalSpline
-spline2 = Chord
-
-spline3 :: Point -> Point -> Point -> LocalSpline
-spline3 a b c =
-  let p = px b - px a
-      q = px c - px b
-      u = slope a b
-      v = slope b c
-      -- Концы с нулевой второй производной, внутри остаётся одно уравнение.
-      mB = 3 * (v - u) / (p + q)
-   in Cubic2 (Segment a b 0 mB) (Segment b c mB 0)
-
-spline4 :: Point -> Point -> Point -> Point -> LocalSpline
-spline4 a b c d =
-  let p = px b - px a
-      q = px c - px b
-      r = px d - px c
-      u = slope a b
-      v = slope b c
-      w = slope c d
-      a11 = 2 * (p + q)
-      a12 = q
-      rhs1 = 6 * (v - u)
-      a21 = q
-      a22 = 2 * (q + r)
-      rhs2 = 6 * (w - v)
-      det = a11 * a22 - a12 * a21
-      -- Длины положительны из-за строгого роста x, матрица с диагональным преобладанием.
-      mB = (rhs1 * a22 - a12 * rhs2) / det
-      mC = (a11 * rhs2 - rhs1 * a21) / det
-   in Cubic3 (Segment a b 0 mB) (Segment b c mB mC) (Segment c d mC 0)
-
--- x за правым узлом подготовленного окна не запрашивается: сетка обрезается раньше.
-splineAt :: LocalSpline -> Rational -> Rational
-splineAt (Chord a b) x = linearAt a b x
-splineAt (Cubic2 ab bc) x
-  | x <= px (segRight ab) = evalSegment ab x
-  | otherwise = evalSegment bc x
-splineAt (Cubic3 ab bc cd) x
-  | x <= px (segRight ab) = evalSegment ab x
-  | x <= px (segRight bc) = evalSegment bc x
-  | otherwise = evalSegment cd x
-
-evalSegment :: Segment -> Rational -> Rational
-evalSegment seg x =
-  let Point a ya = segLeft seg
-      Point b yb = segRight seg
-      h = b - a
-      s = (b - x) / h
-      t = (x - a) / h
-      bend =
-        (s ^ (3 :: Int) - s) * segMLeft seg + (t ^ (3 :: Int) - t) * segMRight seg
-   in s * ya + t * yb + (h ^ (2 :: Int)) * bend / 6
+-- Узлы передаются в порядке возрастания x. Кривую вычисляем только между ними.
+type Curve = Rational -> Rational
 
 slope :: Point -> Point -> Rational
-slope (Point x1 y1) (Point x2 y2) = (y2 - y1) / (x2 - x1)
+slope a b = (py b - py a) / (px b - px a)
+
+linearAt :: Point -> Point -> Curve
+linearAt a b x = py a + slope a b * (x - px a)
+
+-- mA и mB — вторые производные на концах отрезка.
+segment :: Point -> Point -> Rational -> Rational -> Curve
+segment (Point a ya) (Point b yb) mA mB x =
+  let h = b - a
+      s = (b - x) / h
+      t = (x - a) / h
+      bend z = z * z * z - z
+   in s * ya + t * yb + h * h * (bend s * mA + bend t * mB) / 6
+
+spline3 :: Point -> Point -> Point -> Curve
+spline3 a b c = curve
+ where
+  mB = 3 * (slope b c - slope a b) / (px c - px a)
+  curve x
+    | x <= px b = segment a b 0 mB x
+    | otherwise = segment b c mB 0 x
+
+spline4 :: Point -> Point -> Point -> Point -> Curve
+spline4 a b c d = curve
+ where
+  p = px b - px a
+  q = px c - px b
+  r = px d - px c
+
+  -- В системе для mB и mC обе внедиагональные записи равны q.
+  diagB = 2 * (p + q)
+  diagC = 2 * (q + r)
+  rhsB = 6 * (slope b c - slope a b)
+  rhsC = 6 * (slope c d - slope b c)
+  det = diagB * diagC - q * q
+  mB = (rhsB * diagC - q * rhsC) / det
+  mC = (diagB * rhsC - q * rhsB) / det
+
+  curve x
+    | x <= px b = segment a b 0 mB x
+    | x <= px c = segment b c mB mC x
+    | otherwise = segment c d mC 0 x

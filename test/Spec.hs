@@ -2,8 +2,8 @@ module Main (main) where
 
 import Control.Monad (unless)
 import Data.Ratio ((%))
-import Interpolation (Point (..), linearAt, spline3, spline4, splineAt)
-import Stream (Method (..), Outcome (..), Output (..), finish, initial, pushPoint)
+import Interpolation (Point (..), linearAt, spline3, spline4)
+import Stream (Method (..), Mode (..), Output (..), finish, initial, pushPoint)
 import System.Exit (exitFailure)
 
 -- Эталоны ниже заданы дробями по уравнениям узлов и не считаются функциями библиотеки.
@@ -39,8 +39,7 @@ linearOnUnequalNodes =
     , eq "отрезок (0,0)-(3,9) в x=2" (6 % 1) (linearAt (pt 0 0) (pt 3 9) (2 % 1))
     , play
         "ломаная на узлах с шагами 2 и 3"
-        True
-        False
+        LinearOnly
         (1 % 1)
         [ Feed (pt 0 0) []
         , Feed (pt 2 1) [lin 0 (0 % 1), lin 1 (1 % 2), lin 2 (1 % 1)]
@@ -61,19 +60,19 @@ passesThroughNodes =
     , eq "сплайн четырёх узлов в x=5" (1 % 1) (at4 (5 % 1))
     ]
  where
-  at3 = splineAt (spline3 (pt 0 0) (pt 1 1) (pt 3 0))
-  at4 = splineAt (spline4 (pt 0 0) (pt 1 0) (pt 3 0) (pt 5 1))
+  at3 = spline3 (pt 0 0) (pt 1 1) (pt 3 0)
+  at4 = spline4 (pt 0 0) (pt 1 0) (pt 3 0) (pt 5 1)
 
 nonlinearInside :: IO Bool
 nonlinearInside =
   andM
-    [ eq "три узла, x=1/2" (19 % 32) (splineAt three (1 % 2))
-    , eq "три узла, x=2" (7 % 8) (splineAt three (2 % 1))
-    , eq "первое окно, x=2" ((-3) % 44) (splineAt first (2 % 1))
-    , eq "первое окно, x=4 ещё на [3,5]" (35 % 88) (splineAt first (4 % 1))
-    , eq "окно после сдвига, x=4" (101 % 88) (splineAt shifted (4 % 1))
-    , eq "последнее окно, x=7" ((-335) % 141) (splineAt lastWindow (7 % 1))
-    , eq "последнее окно, x=8" (14 % 141) (splineAt lastWindow (8 % 1))
+    [ eq "три узла, x=1/2" (19 % 32) (three (1 % 2))
+    , eq "три узла, x=2" (7 % 8) (three (2 % 1))
+    , eq "первое окно, x=2" ((-3) % 44) (first (2 % 1))
+    , eq "первое окно, x=4 ещё на [3,5]" (35 % 88) (first (4 % 1))
+    , eq "окно после сдвига, x=4" (101 % 88) (shifted (4 % 1))
+    , eq "последнее окно, x=7" ((-335) % 141) (lastWindow (7 % 1))
+    , eq "последнее окно, x=8" (14 % 141) (lastWindow (8 % 1))
     ]
  where
   three = spline3 (pt 0 0) (pt 1 1) (pt 3 0)
@@ -84,19 +83,17 @@ nonlinearInside =
 shortInputs :: IO Bool
 shortInputs =
   andM
-    [ play "ноль точек, оба метода" True True (1 % 1) [StopShort]
-    , play "одна точка, только линейный" True False (1 % 1) [Feed (pt 1 1) [], StopShort]
-    , play "одна точка, только сплайн" False True (1 % 1) [Feed (pt 0 0) [], StopShort]
+    [ play "ноль точек, оба метода" Both (1 % 1) [StopShort]
+    , play "одна точка, только линейный" LinearOnly (1 % 1) [Feed (pt 1 1) [], StopShort]
+    , play "одна точка, только сплайн" SplineOnly (1 % 1) [Feed (pt 0 0) [], StopShort]
     , play
         "две точки: сплайн — это хорда и только после EOF"
-        False
-        True
+        SplineOnly
         (1 % 1)
         [Feed (pt 0 0) [], Feed (pt 1 1) [], Stop [spl 0 (0 % 1), spl 1 (1 % 1)]]
     , play
         "три точки: 7/8 в x=2 появляется на EOF"
-        False
-        True
+        SplineOnly
         (1 % 1)
         [ Feed (pt 0 0) []
         , Feed (pt 1 1) []
@@ -109,8 +106,7 @@ firstWindowAndShifts :: IO Bool
 firstWindowAndShifts =
   play
     "основной показ: выдача после каждой точки"
-    True
-    True
+    Both
     (1 % 1)
     [ Feed (pt 0 0) []
     , Feed (pt 1 1) [lin 0 (0 % 1), lin 1 (1 % 1)]
@@ -134,8 +130,7 @@ tailUsesLastWindow :: IO Bool
 tailUsesLastWindow =
   play
     "EOF сразу после четырёх узлов допечатывает прямую, а не следующее окно"
-    False
-    True
+    SplineOnly
     (1 % 1)
     [ Feed (pt 0 0) []
     , Feed (pt 1 1) []
@@ -149,8 +144,7 @@ stepChoosesGrid =
   andM
     [ play
         "шаг 0.7 не добавляет конечный узел мимо сетки"
-        True
-        False
+        LinearOnly
         (7 % 10)
         [ Feed (pt 0 0) []
         , Feed (pt 1 1) [linR (0 % 1) (0 % 1), linR (7 % 10) (7 % 10)]
@@ -160,8 +154,7 @@ stepChoosesGrid =
         ]
     , play
         "шаг 4 оставляет на сетке только x=0 и x=4"
-        False
-        True
+        SplineOnly
         (4 % 1)
         [ Feed (pt 0 0) []
         , Feed (pt 1 1) []
@@ -172,8 +165,7 @@ stepChoosesGrid =
         ]
     , play
         "пустой промежуток не выдаёт точек и не повторяет курсор"
-        True
-        False
+        LinearOnly
         (10 % 1)
         [ Feed (pt 0 0) []
         , Feed (pt 1 1) [lin 0 (0 % 1)]
@@ -187,8 +179,7 @@ bothMethodsBeforeEof :: IO Bool
 bothMethodsBeforeEof =
   play
     "до EOF линейный x=2 равен 0, сплайн равен -3/44"
-    True
-    True
+    Both
     (1 % 1)
     [ Feed (pt 0 0) []
     , Feed (pt 1 0) [lin 0 (0 % 1), lin 1 (0 % 1)]
@@ -213,8 +204,7 @@ finishDoesNotRepeat :: IO Bool
 finishDoesNotRepeat =
   play
     "у двух методов нет повторов x внутри метода"
-    True
-    True
+    Both
     (1 % 10)
     [ Feed (Point ((-1) % 10) ((-1) % 1)) []
     , Feed
@@ -232,8 +222,8 @@ finishDoesNotRepeat =
         ]
     ]
 
-play :: String -> Bool -> Bool -> Rational -> [Event] -> IO Bool
-play name linearOn splineOn stepSize = go (initial linearOn splineOn stepSize) 1
+play :: String -> Mode -> Rational -> [Event] -> IO Bool
+play name mode stepSize = go (initial mode stepSize) 1
  where
   go _ _ [] = ok name
   go state n (Feed point expected : rest) =
@@ -242,13 +232,13 @@ play name linearOn splineOn stepSize = go (initial linearOn splineOn stepSize) 1
           then go state' (n + 1) rest
           else bad name (n, expected, triples actual)
   go state n (Stop expected : _) = case finish state of
-    Ready actual
+    Just actual
       | triples actual == expected -> ok name
       | otherwise -> bad name (n, expected, triples actual)
-    NeedPoints -> bad name (n, expected, [])
+    Nothing -> bad name (n, expected, [])
   go state n (StopShort : _) = case finish state of
-    NeedPoints -> ok name
-    Ready actual -> bad name (n, [], triples actual)
+    Nothing -> ok name
+    Just actual -> bad name (n, [], triples actual)
 
 eq :: String -> Rational -> Rational -> IO Bool
 eq name expected actual
