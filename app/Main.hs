@@ -83,6 +83,9 @@ parseArgs = go Nothing Nothing
   go _ _ (token : _) = Left ("ошибка: неизвестный аргумент " ++ token)
 
 parseNumber :: String -> Maybe Rational
-parseNumber token = case Numeric.readSigned Numeric.readFloat token of
-  [(value, "")] -> Just value
-  _ -> Nothing
+-- readSigned допускает скобки, а readFloat понимает и шестнадцатеричные числа.
+parseNumber token
+  | all (`elem` "-+.0123456789eE") token = case Numeric.readSigned Numeric.readFloat token of
+      [(value, "")] -> Just value
+      _ -> Nothing
+  | otherwise = Nothing
