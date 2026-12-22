@@ -22,3 +22,34 @@ jobs:
           ghcup install fourmolu 0.21.0.0 --set
       - name: make check
         run: make check
+      - name: Check stdout before and after EOF
+        shell: bash
+        run: |
+          bin=$(cabal list-bin exe:fp-lab3)
+          coproc { timeout 20s "$bin" --linear --spline --step 2; }
+          pid=$COPROC_PID
+          input=${COPROC[1]}
+          exec 3<&"${COPROC[0]}"
+
+          expect() {
+            local line
+            if ! IFS= read -r -t 5 line <&3 || [[ "$line" != "$1" ]]; then
+              echo "Expected '$1', got '$line'" >&2
+              exit 1
+            fi
+          }
+
+          printf '0 0\n1 1\n' >&"$input"
+          expect 'linear: 0.0 0.0'
+          printf '3 3\n5 5\n' >&"$input"
+          expect 'linear: 2.0 2.0'
+          expect 'linear: 4.0 4.0'
+          expect 'spline: 0.0 0.0'
+          expect 'spline: 2.0 2.0'
+          printf '7 1\n' >&"$input"
+          expect 'linear: 6.0 3.0'
+          expect 'spline: 4.0 4.45'
+          exec {input}>&-
+          expect 'spline: 6.0 3.6'
+          wait "$pid"
+          if read -r extra <&3; then echo "Unexpected '$extra'" >&2; exit 1; fi
