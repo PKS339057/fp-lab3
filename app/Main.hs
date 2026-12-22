@@ -30,7 +30,7 @@ run (Config linearOn splineOn stepSize) =
   consume (initial linearOn splineOn stepSize) 1 Nothing Nothing Nothing
 
 consume :: StreamState -> Int -> Maybe Rational -> Maybe Double -> Maybe Double -> IO ()
-consume state lineNo lastX lastLinear lastSpline = do
+consume state !lineNo lastX lastLinear lastSpline = do
   eof <- isEOF
   if eof
     then conclude state lastLinear lastSpline
