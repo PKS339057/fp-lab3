@@ -1,285 +1,161 @@
 module Main (main) where
 
-import Control.Monad (unless)
-import Data.Ratio ((%))
-import Interpolation (Point (..), linearAt, spline3, spline4)
+import Control.Monad (forM_, unless)
+import Interpolation (Curve, Point (..), linearAt, spline3, spline4)
 import Stream (Method (..), Mode (..), Output (..), finish, initial, pushPoint)
-import System.Exit (exitFailure)
-
--- Эталоны ниже заданы дробями по уравнениям узлов и не считаются функциями библиотеки.
-type Expected = (Method, Rational, Rational)
-
-data Event = Feed Point [Expected] | Stop [Expected] | StopShort
+import System.Exit (die)
 
 main :: IO ()
 main = do
-  results <- sequence tests
-  let total = length results
-      passed = length (filter id results)
-  putStrLn ("Итог: " ++ show passed ++ "/" ++ show total)
-  unless (passed == total) exitFailure
+  sequence_ curves
+  sequence_ streams
+  putStrLn
+    ( "Прошли все проверки. Кривые: "
+        ++ show (length curves)
+        ++ ". Поток: "
+        ++ show (length streams)
+        ++ "."
+    )
 
-tests :: [IO Bool]
-tests =
-  [ linearOnUnequalNodes
-  , passesThroughNodes
-  , nonlinearInside
-  , shortInputs
-  , firstWindowAndShifts
-  , tailUsesLastWindow
-  , stepChoosesGrid
-  , bothMethodsBeforeEof
-  , finishDoesNotRepeat
+check :: (Eq a, Show a) => String -> a -> a -> IO ()
+check name expected actual =
+  unless (actual == expected) $
+    die (name ++ "\nОжидалось: " ++ show expected ++ "\nПолучено: " ++ show actual)
+
+checkCurve :: String -> Curve -> [(Rational, Rational)] -> IO ()
+checkCurve name curve points =
+  forM_ points $ \(x, y) -> check (name ++ ", x = " ++ show x) y (curve x)
+
+-- Сравниваем выдачу после каждой точки. Завершение обязательно даже при пустом хвосте.
+checkStream :: String -> Mode -> Rational -> [(Point, [Output])] -> Maybe [Output] -> IO ()
+checkStream name mode step rows atEOF = go (initial mode step) rows
+ where
+  go state [] = check (name ++ ", EOF") atEOF (finish state)
+  go state ((point, expected) : rest) = do
+    let (next, actual) = pushPoint point state
+    check (name ++ ", после x = " ++ show (px point)) expected actual
+    go next rest
+
+curves :: [IO ()]
+curves =
+  [ checkCurve "отрезок" (linearAt (Point 0 0) (Point 3 9)) [(1, 3), (2, 6)]
+  , checkCurve
+      "три узла"
+      (spline3 (Point 0 0) (Point 1 1) (Point 3 0))
+      [(0, 0), (1 / 2, 19 / 32), (1, 1), (2, 7 / 8), (3, 0)]
+  , -- Для трёх последовательных окон ниже пары вторых производных во внутренних узлах
+    -- равны (-3/22, 9/22), (15/11, -87/22) и (-198/47, 201/47).
+    checkCurve
+      "первое окно"
+      (spline4 a b c d)
+      [(0, 0), (1, 0), (2, (-3) / 44), (3, 0), (4, 35 / 88), (5, 1)]
+  , checkCurve "первый сдвиг" (spline4 b c d e) [(4, 101 / 88)]
+  , checkCurve "второй сдвиг" (spline4 c d e f) [(7, (-335) / 141), (8, 14 / 141)]
   ]
-
-linearOnUnequalNodes :: IO Bool
-linearOnUnequalNodes =
-  andM
-    [ eq "отрезок (0,0)-(3,9) в x=1" (3 % 1) (linearAt (pt 0 0) (pt 3 9) (1 % 1))
-    , eq "отрезок (0,0)-(3,9) в x=2" (6 % 1) (linearAt (pt 0 0) (pt 3 9) (2 % 1))
-    , play
-        "ломаная на узлах с шагами 2 и 3"
-        LinearOnly
-        (1 % 1)
-        [ Feed (pt 0 0) []
-        , Feed (pt 2 1) [lin 0 (0 % 1), lin 1 (1 % 2), lin 2 (1 % 1)]
-        , Feed (pt 5 11) [lin 3 (13 % 3), lin 4 (23 % 3), lin 5 (11 % 1)]
-        , Stop []
-        ]
-    ]
-
-passesThroughNodes :: IO Bool
-passesThroughNodes =
-  andM
-    [ eq "сплайн трёх узлов в левом конце" (0 % 1) (at3 (0 % 1))
-    , eq "сплайн трёх узлов в среднем узле" (1 % 1) (at3 (1 % 1))
-    , eq "сплайн трёх узлов в правом конце" (0 % 1) (at3 (3 % 1))
-    , eq "сплайн четырёх узлов в x=0" (0 % 1) (at4 (0 % 1))
-    , eq "сплайн четырёх узлов в x=1" (0 % 1) (at4 (1 % 1))
-    , eq "сплайн четырёх узлов в x=3" (0 % 1) (at4 (3 % 1))
-    , eq "сплайн четырёх узлов в x=5" (1 % 1) (at4 (5 % 1))
-    ]
  where
-  at3 = spline3 (pt 0 0) (pt 1 1) (pt 3 0)
-  at4 = spline4 (pt 0 0) (pt 1 0) (pt 3 0) (pt 5 1)
+  a = Point 0 0
+  b = Point 1 0
+  c = Point 3 0
+  d = Point 5 1
+  e = Point 6 (-2)
+  f = Point 9 4
 
-nonlinearInside :: IO Bool
-nonlinearInside =
-  andM
-    [ eq "три узла, x=1/2" (19 % 32) (three (1 % 2))
-    , eq "три узла, x=2" (7 % 8) (three (2 % 1))
-    , eq "первое окно, x=2" ((-3) % 44) (first (2 % 1))
-    , eq "первое окно, x=4 ещё на [3,5]" (35 % 88) (first (4 % 1))
-    , eq "окно после сдвига, x=4" (101 % 88) (shifted (4 % 1))
-    , eq "последнее окно, x=7" ((-335) % 141) (lastWindow (7 % 1))
-    , eq "последнее окно, x=8" (14 % 141) (lastWindow (8 % 1))
-    ]
- where
-  three = spline3 (pt 0 0) (pt 1 1) (pt 3 0)
-  first = spline4 (pt 0 0) (pt 1 0) (pt 3 0) (pt 5 1)
-  shifted = spline4 (pt 1 0) (pt 3 0) (pt 5 1) (pt 6 (-2))
-  lastWindow = spline4 (pt 3 0) (pt 5 1) (pt 6 (-2)) (pt 9 4)
+lin, spl :: Rational -> Rational -> Output
+lin = Output Linear
+spl = Output Spline
 
-shortInputs :: IO Bool
-shortInputs =
-  andM
-    [ play "ноль точек, оба метода" Both (1 % 1) [StopShort]
-    , play "одна точка, только линейный" LinearOnly (1 % 1) [Feed (pt 1 1) [], StopShort]
-    , play "одна точка, только сплайн" SplineOnly (1 % 1) [Feed (pt 0 0) [], StopShort]
-    , play
-        "две точки: сплайн — это хорда и только после EOF"
-        SplineOnly
-        (1 % 1)
-        [Feed (pt 0 0) [], Feed (pt 1 1) [], Stop [spl 0 (0 % 1), spl 1 (1 % 1)]]
-    , play
-        "три точки: 7/8 в x=2 появляется на EOF"
-        SplineOnly
-        (1 % 1)
-        [ Feed (pt 0 0) []
-        , Feed (pt 1 1) []
-        , Feed (pt 3 0) []
-        , Stop [spl 0 (0 % 1), spl 1 (1 % 1), spl 2 (7 % 8), spl 3 (0 % 1)]
-        ]
-    ]
-
-firstWindowAndShifts :: IO Bool
-firstWindowAndShifts =
-  play
-    "основной показ: выдача после каждой точки"
-    Both
-    (1 % 1)
-    [ Feed (pt 0 0) []
-    , Feed (pt 1 1) [lin 0 (0 % 1), lin 1 (1 % 1)]
-    , Feed (pt 3 3) [lin 2 (2 % 1), lin 3 (3 % 1)]
-    , Feed
-        (pt 5 5)
-        [ lin 4 (4 % 1)
-        , lin 5 (5 % 1)
-        , spl 0 (0 % 1)
-        , spl 1 (1 % 1)
-        , spl 2 (2 % 1)
-        , spl 3 (3 % 1)
-        ]
-    , Feed
-        (pt 7 1)
-        [lin 6 (3 % 1), lin 7 (1 % 1), spl 4 (89 % 20), spl 5 (5 % 1)]
-    , Stop [spl 6 (18 % 5), spl 7 (1 % 1)]
-    ]
-
-tailUsesLastWindow :: IO Bool
-tailUsesLastWindow =
-  play
-    "EOF сразу после четырёх узлов допечатывает прямую, а не следующее окно"
-    SplineOnly
-    (1 % 1)
-    [ Feed (pt 0 0) []
-    , Feed (pt 1 1) []
-    , Feed (pt 3 3) []
-    , Feed (pt 5 5) [spl 0 (0 % 1), spl 1 (1 % 1), spl 2 (2 % 1), spl 3 (3 % 1)]
-    , Stop [spl 4 (4 % 1), spl 5 (5 % 1)]
-    ]
-
-stepChoosesGrid :: IO Bool
-stepChoosesGrid =
-  andM
-    [ play
-        "шаг 0.7 не добавляет конечный узел мимо сетки"
-        LinearOnly
-        (7 % 10)
-        [ Feed (pt 0 0) []
-        , Feed (pt 1 1) [linR (0 % 1) (0 % 1), linR (7 % 10) (7 % 10)]
-        , Feed (pt 2 2) [linR (7 % 5) (7 % 5)]
-        , Feed (pt 3 3) [linR (21 % 10) (21 % 10), linR (14 % 5) (14 % 5)]
-        , Stop []
-        ]
-    , play
-        "шаг 4 оставляет на сетке только x=0 и x=4"
-        SplineOnly
-        (4 % 1)
-        [ Feed (pt 0 0) []
-        , Feed (pt 1 1) []
-        , Feed (pt 3 3) []
-        , Feed (pt 5 5) [splR (0 % 1) (0 % 1)]
-        , Feed (pt 7 1) [splR (4 % 1) (89 % 20)]
-        , Stop []
-        ]
-    , play
-        "пустой промежуток не выдаёт точек и не повторяет курсор"
-        LinearOnly
-        (10 % 1)
-        [ Feed (pt 0 0) []
-        , Feed (pt 1 1) [lin 0 (0 % 1)]
-        , Feed (pt 2 2) []
-        , Feed (pt 4 4) []
-        , Stop []
-        ]
-    ]
-
-bothMethodsBeforeEof :: IO Bool
-bothMethodsBeforeEof =
-  play
-    "до EOF линейный x=2 равен 0, сплайн равен -3/44"
-    Both
-    (1 % 1)
-    [ Feed (pt 0 0) []
-    , Feed (pt 1 0) [lin 0 (0 % 1), lin 1 (0 % 1)]
-    , Feed (pt 3 0) [lin 2 (0 % 1), lin 3 (0 % 1)]
-    , Feed
-        (pt 5 1)
-        [ lin 4 (1 % 2)
-        , lin 5 (1 % 1)
-        , spl 0 (0 % 1)
-        , spl 1 (0 % 1)
-        , spl 2 ((-3) % 44)
-        , spl 3 (0 % 1)
-        ]
-    , Feed (pt 6 (-2)) [lin 6 ((-2) % 1), spl 4 (101 % 88), spl 5 (1 % 1)]
-    , Feed
-        (pt 9 4)
-        [lin 7 (0 % 1), lin 8 (2 % 1), lin 9 (4 % 1), spl 6 ((-2) % 1)]
-    , Stop [spl 7 ((-335) % 141), spl 8 (14 % 141), spl 9 (4 % 1)]
-    ]
-
-finishDoesNotRepeat :: IO Bool
-finishDoesNotRepeat =
-  play
-    "у двух методов нет повторов x внутри метода"
-    Both
-    (1 % 10)
-    [ Feed (Point ((-1) % 10) ((-1) % 1)) []
-    , Feed
-        (Point (1 % 5) (2 % 1))
-        [ linR ((-1) % 10) ((-1) % 1)
-        , linR (0 % 1) (0 % 1)
-        , linR (1 % 10) (1 % 1)
-        , linR (1 % 5) (2 % 1)
-        ]
-    , Stop
-        [ splR ((-1) % 10) ((-1) % 1)
-        , splR (0 % 1) (0 % 1)
-        , splR (1 % 10) (1 % 1)
-        , splR (1 % 5) (2 % 1)
-        ]
-    ]
-
-play :: String -> Mode -> Rational -> [Event] -> IO Bool
-play name mode stepSize = go (initial mode stepSize) 1
- where
-  go _ _ [] = ok name
-  go state n (Feed point expected : rest) =
-    let (state', actual) = pushPoint point state
-     in if triples actual == expected
-          then go state' (n + 1) rest
-          else bad name (n, expected, triples actual)
-  go state n (Stop expected : _) = case finish state of
-    Just actual
-      | triples actual == expected -> ok name
-      | otherwise -> bad name (n, expected, triples actual)
-    Nothing -> bad name (n, expected, [])
-  go state n (StopShort : _) = case finish state of
-    Nothing -> ok name
-    Just actual -> bad name (n, [], triples actual)
-
-eq :: String -> Rational -> Rational -> IO Bool
-eq name expected actual
-  | expected == actual = ok name
-  | otherwise = do
-      putStrLn ("FAIL: " ++ name)
-      putStrLn ("ожидалось: " ++ show expected)
-      putStrLn ("получено:  " ++ show actual)
-      pure False
-
-bad :: String -> (Int, [Expected], [Expected]) -> IO Bool
-bad name (n, expected, actual) = do
-  putStrLn ("FAIL: " ++ name ++ ", шаг " ++ show n)
-  putStrLn ("ожидалось: " ++ show expected)
-  putStrLn ("получено:  " ++ show actual)
-  pure False
-
-ok :: String -> IO Bool
-ok name = do
-  putStrLn ("ok: " ++ name)
-  pure True
-
-andM :: [IO Bool] -> IO Bool
-andM actions = do
-  results <- sequence actions
-  pure (and results)
-
-triples :: [Output] -> [Expected]
-triples = map (\(Output method x y) -> (method, x, y))
-
-pt :: Integer -> Integer -> Point
-pt x y = Point (x % 1) (y % 1)
-
-lin :: Integer -> Rational -> Expected
-lin x y = (Linear, x % 1, y)
-
-spl :: Integer -> Rational -> Expected
-spl x y = (Spline, x % 1, y)
-
-linR :: Rational -> Rational -> Expected
-linR x y = (Linear, x, y)
-
-splR :: Rational -> Rational -> Expected
-splR x y = (Spline, x, y)
+streams :: [IO ()]
+streams =
+  [ checkStream "пустой вход" Both 1 [] Nothing
+  , checkStream "одна точка" LinearOnly 1 [(Point 1 1, [])] Nothing
+  , checkStream "одна точка" SplineOnly 1 [(Point 0 0, [])] Nothing
+  , checkStream
+      "хорда"
+      SplineOnly
+      1
+      [(Point 0 0, []), (Point 1 1, [])]
+      (Just [spl 0 0, spl 1 1])
+  , checkStream
+      "три узла до EOF"
+      SplineOnly
+      1
+      [(Point 0 0, []), (Point 1 1, []), (Point 3 0, [])]
+      (Just [spl 0 0, spl 1 1, spl 2 (7 / 8), spl 3 0])
+  , checkStream
+      "ломаная с неравными интервалами"
+      LinearOnly
+      1
+      [ (Point 0 0, [])
+      , (Point 2 1, [lin 0 0, lin 1 (1 / 2), lin 2 1])
+      , (Point 5 11, [lin 3 (13 / 3), lin 4 (23 / 3), lin 5 11])
+      ]
+      (Just [])
+  , checkStream
+      "четыре узла и EOF"
+      SplineOnly
+      1
+      [ (Point 0 0, [])
+      , (Point 1 1, [])
+      , (Point 3 3, [])
+      , (Point 5 5, [spl 0 0, spl 1 1, spl 2 2, spl 3 3])
+      ]
+      (Just [spl 4 4, spl 5 5])
+  , checkStream
+      "пятый узел меняет правый край"
+      Both
+      1
+      [ (Point 0 0, [])
+      , (Point 1 1, [lin 0 0, lin 1 1])
+      , (Point 3 3, [lin 2 2, lin 3 3])
+      , (Point 5 5, [lin 4 4, lin 5 5, spl 0 0, spl 1 1, spl 2 2, spl 3 3])
+      , (Point 7 1, [lin 6 3, lin 7 1, spl 4 (89 / 20), spl 5 5])
+      ]
+      (Just [spl 6 (18 / 5), spl 7 1])
+  , checkStream
+      "два сдвига на неравных интервалах"
+      Both
+      1
+      [ (Point 0 0, [])
+      , (Point 1 0, [lin 0 0, lin 1 0])
+      , (Point 3 0, [lin 2 0, lin 3 0])
+      , (Point 5 1, [lin 4 (1 / 2), lin 5 1, spl 0 0, spl 1 0, spl 2 ((-3) / 44), spl 3 0])
+      , (Point 6 (-2), [lin 6 (-2), spl 4 (101 / 88), spl 5 1])
+      , (Point 9 4, [lin 7 0, lin 8 2, lin 9 4, spl 6 (-2)])
+      ]
+      (Just [spl 7 ((-335) / 141), spl 8 (14 / 141), spl 9 4])
+  , checkStream
+      "последний узел вне сетки"
+      LinearOnly
+      0.7
+      [ (Point 0 0, [])
+      , (Point 1 1, [lin 0 0, lin 0.7 0.7])
+      , (Point 2 2, [lin 1.4 1.4])
+      , (Point 3 3, [lin 2.1 2.1, lin 2.8 2.8])
+      ]
+      (Just [])
+  , checkStream
+      "пустой хвост сплайна"
+      SplineOnly
+      4
+      [ (Point 0 0, [])
+      , (Point 1 1, [])
+      , (Point 3 3, [])
+      , (Point 5 5, [spl 0 0])
+      , (Point 7 1, [spl 4 (89 / 20)])
+      ]
+      (Just [])
+  , checkStream
+      "пустые интервалы"
+      LinearOnly
+      10
+      [(Point 0 0, []), (Point 1 1, [lin 0 0]), (Point 2 2, []), (Point 4 4, [])]
+      (Just [])
+  , checkStream
+      "дробный шаг и отрицательное начало"
+      Both
+      0.1
+      [ (Point (-0.1) (-1), [])
+      , (Point 0.2 2, [lin (-0.1) (-1), lin 0 0, lin 0.1 1, lin 0.2 2])
+      ]
+      (Just [spl (-0.1) (-1), spl 0 0, spl 0.1 1, spl 0.2 2])
+  ]
