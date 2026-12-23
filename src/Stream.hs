@@ -1,3 +1,4 @@
+-- | Потоковая интерполяция со скользящим окном.
 module Stream (Mode (..), Method (..), Output (..), Stream, initial, previousX, pushPoint, finish) where
 
 import Interpolation (Curve, Point (..), linearAt, spline3, spline4)
@@ -8,7 +9,7 @@ data Method = Linear | Spline deriving (Eq, Show)
 
 data Output = Output Method Rational Rational deriving (Eq, Show)
 
--- Последний узел общий для проверки порядка, прямой и сплайна.
+-- Оба метода используют последний узел из Running.
 data Stream
   = Empty Mode Rational
   | One Mode Rational Point
@@ -16,13 +17,14 @@ data Stream
 
 data Line = NoLine | Next !Rational
 
--- Узлы перед последним. В полном окне сохраняем и кривую для правого края.
+-- В Full сохраняем кривую на случай, если следующий узел не поступит.
 data History
   = NoSpline
   | OneBack Point
   | TwoBack Point Point
   | Full Point Point !Rational Curve
 
+-- Шаг должен быть положительным, а абсциссы узлов должны строго возрастать.
 initial :: Mode -> Rational -> Stream
 initial = Empty
 
@@ -31,7 +33,7 @@ previousX Empty{} = Nothing
 previousX (One _ _ a) = Just (px a)
 previousX (Running _ a _ _) = Just (px a)
 
--- Шаг положителен, точки поступают в порядке возрастания x.
+-- | Добавляем очередной узел и возвращаем готовые точки сетки.
 pushPoint :: Point -> Stream -> (Stream, [Output])
 pushPoint a (Empty mode step) = (One mode step a, [])
 pushPoint b (One mode step a) =
@@ -62,7 +64,7 @@ pushSpline step c d history = case history of
         (next, out) = sample Spline curve step start (px c)
      in (Full b c next curve, out)
 
--- Линейный метод уже дошёл до последнего узла. У сплайна остаётся правый край.
+-- | Возвращаем оставшиеся точки сплайна или Nothing, если узлов меньше двух.
 finish :: Stream -> Maybe [Output]
 finish Empty{} = Nothing
 finish One{} = Nothing
@@ -74,7 +76,7 @@ finish (Running step end _ history) = Just $ case history of
  where
   remaining curve start = snd (sample Spline curve step start (px end))
 
--- Индекс первой точки за границей известен без обхода списка.
+-- Координату следующей точки находим без обхода списка.
 sample :: Method -> Curve -> Rational -> Rational -> Rational -> (Rational, [Output])
 sample method curve step start limit
   | start > limit = (start, [])

@@ -9,7 +9,7 @@ import System.Exit (die)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 import System.IO.Error (isEOFError, tryIOError)
 
--- При одном и том же вводе методы могут дойти до разных x.
+-- Линейный метод и сплайн выдают точки с разной задержкой.
 data Printed = Printed {lastLinear :: Maybe Double, lastSpline :: Maybe Double}
 
 main :: IO ()
@@ -19,7 +19,7 @@ main = do
   hSetBuffering stdout LineBuffering
   consume 1 stream (Printed Nothing Nothing)
 
--- Номер нужен только при ошибке. Без строгого счётчика копятся отложенные прибавления.
+-- Считаем строки строго, чтобы не накапливать отложенные сложения.
 consume :: Int -> Stream -> Printed -> IO ()
 consume !lineNo stream printed = do
   input <- tryIOError getLine
@@ -31,7 +31,7 @@ consume !lineNo stream printed = do
       | otherwise -> badLine ("не удалось прочитать ввод: " ++ show err)
     Right line -> do
       point <- either badLine pure (parseLine (previousX stream) line)
-      -- Вычисляем новое состояние до печати, иначе оно удерживает начало списка.
+      -- Вычисляем новое состояние до печати, чтобы не удерживать начало списка.
       case pushPoint point stream of
         (!next, out) -> do
           printed' <- emit printed out
@@ -91,8 +91,8 @@ parseArgs = go Nothing Nothing
     _ -> Left "ошибка: шаг должен быть положительным числом"
   go _ _ (token : _) = Left ("ошибка: неизвестный аргумент " ++ token)
 
+-- Без проверки символов readSigned допускает скобки, а readFloat принимает числа вроде 0xff.
 parseNumber :: String -> Maybe Rational
--- readSigned допускает скобки, а readFloat понимает и шестнадцатеричные числа.
 parseNumber token
   | all (`elem` "-+.0123456789eE") token = case Numeric.readSigned Numeric.readFloat token of
       [(value, "")] -> Just value

@@ -1,13 +1,15 @@
+-- | Линейная интерполяция и натуральный кубический сплайн.
 module Interpolation (Point (..), Curve, linearAt, spline3, spline4) where
 
 data Point = Point {px :: !Rational, py :: !Rational}
 
--- Узлы передаются в порядке возрастания x. Кривую вычисляем только между ними.
+-- Узлы упорядочены по возрастанию x. Кривую вычисляем в пределах окна.
 type Curve = Rational -> Rational
 
 slope :: Point -> Point -> Rational
 slope a b = (py b - py a) / (px b - px a)
 
+-- | Используем один наклон для всех точек отрезка.
 linearAt :: Point -> Point -> Curve
 linearAt a b =
   let k = slope a b
@@ -22,6 +24,7 @@ segment (Point a ya) (Point b yb) mA mB x =
       bend z = z * z * z - z
    in s * ya + t * yb + h * h * (bend s * mA + bend t * mB) / 6
 
+-- | На трёх узлах достаточно найти вторую производную в среднем узле.
 spline3 :: Point -> Point -> Point -> Curve
 spline3 a b c = curve
  where
@@ -30,6 +33,7 @@ spline3 a b c = curve
     | x <= px b = segment a b 0 mB x
     | otherwise = segment b c mB 0 x
 
+-- | Для четырёх узлов решаем систему из двух уравнений для mB и mC.
 spline4 :: Point -> Point -> Point -> Point -> Curve
 spline4 a b c d = curve
  where
@@ -40,7 +44,7 @@ spline4 a b c d = curve
   v = slope b c
   w = slope c d
 
-  -- В системе для mB и mC обе внедиагональные записи равны q.
+  -- Оба коэффициента вне главной диагонали равны длине среднего отрезка q.
   diagB = 2 * (p + q)
   diagC = 2 * (q + r)
   rhsB = 6 * (v - u)

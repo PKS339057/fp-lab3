@@ -26,7 +26,7 @@ checkCurve :: String -> Curve -> [(Rational, Rational)] -> IO ()
 checkCurve name curve points =
   forM_ points $ \(x, y) -> check (name ++ ", x = " ++ show x) y (curve x)
 
--- Сравниваем выдачу после каждой точки. Завершение обязательно даже при пустом хвосте.
+-- Проверяем результат после каждого узла и при завершении ввода.
 checkStream :: String -> Mode -> Rational -> [(Point, [Output])] -> Maybe [Output] -> IO ()
 checkStream name mode step rows atEOF = go (initial mode step) rows
  where
@@ -41,12 +41,12 @@ checkStream name mode step rows atEOF = go (initial mode step) rows
 curves :: [IO ()]
 curves =
   [ checkCurve "отрезок" (linearAt (Point 0 0) (Point 3 9)) [(1, 3), (2, 6)]
-  , -- На концах M = 0, в среднем узле M = -3/2.
+  , -- На концах вторая производная равна нулю, в среднем узле она равна -3/2.
     checkCurve
       "сплайн на трёх узлах"
       (spline3 (Point 0 0) (Point 1 1) (Point 3 0))
       [(0, 0), (1 / 2, 19 / 32), (1, 1), (2, 7 / 8), (3, 0)]
-  , -- Внутренние M равны -3/22 и 9/22. При x = 3/2 их веса различны.
+  , -- При x = 3/2 веса mB и mC различны, поэтому тест обнаружит их перестановку.
     checkCurve
       "узлы и все три участка сплайна"
       (spline4 (Point 0 0) (Point 1 0) (Point 3 0) (Point 5 1))
@@ -112,7 +112,7 @@ streams =
       , (Point 7 1, [lin 6 3, lin 7 1, spl 4 (89 / 20), spl 5 5])
       ]
       (Just [spl 6 (18 / 5), spl 7 1])
-  , -- После первого и второго сдвигов внутренние M равны
+  , -- После первого и второго сдвигов пары (mB, mC) равны
     -- (15/11, -87/22) и (-198/47, 201/47) соответственно.
     checkStream
       "два сдвига на неравных интервалах"
@@ -153,7 +153,7 @@ streams =
       10
       [(Point 0 0, []), (Point 1 1, [lin 0 0]), (Point 2 2, []), (Point 4 4, [])]
       (Just [])
-  , -- Следующий x равен 4. К моменту его выдачи окно то же, что в примере с пятым узлом.
+  , -- При x = 4 окно такое же, как в примере с шагом 1, хотя несколько отрезков пропущены.
     checkStream
       "сдвиг окна без выдачи и возврат к сетке"
       Both
