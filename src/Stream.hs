@@ -1,4 +1,4 @@
-module Stream (Mode (..), Method (..), Output (..), Stream, initial, pushPoint, finish) where
+module Stream (Mode (..), Method (..), Output (..), Stream, initial, previousX, pushPoint, finish) where
 
 import Interpolation (Curve, Point (..), linearAt, spline3, spline4)
 
@@ -8,67 +8,73 @@ data Method = Linear | Spline deriving (Eq, Show)
 
 data Output = Output Method Rational Rational deriving (Eq, Show)
 
+-- Последний узел общий для проверки порядка, прямой и сплайна.
 data Stream
   = Empty Mode Rational
   | One Mode Rational Point
-  | Running Rational !Line !Window
+  | Running Rational Point !Line !History
 
-data Line = NoLine | From Point !Rational
+data Line = NoLine | Next !Rational
 
--- Для сдвига достаточно трёх последних узлов. Кривая нужна на случай EOF.
-data Window
+-- Узлы перед последним. В полном окне сохраняем и кривую для правого края.
+data History
   = NoSpline
-  | Two Point Point
-  | Three Point Point Point
-  | Full Point Point Point !Rational Curve
+  | OneBack Point
+  | TwoBack Point Point
+  | Full Point Point !Rational Curve
 
--- Шаг положителен, точки поступают в порядке возрастания x.
 initial :: Mode -> Rational -> Stream
 initial = Empty
 
+previousX :: Stream -> Maybe Rational
+previousX Empty{} = Nothing
+previousX (One _ _ a) = Just (px a)
+previousX (Running _ a _ _) = Just (px a)
+
+-- Шаг положителен, точки поступают в порядке возрастания x.
 pushPoint :: Point -> Stream -> (Stream, [Output])
 pushPoint a (Empty mode step) = (One mode step a, [])
 pushPoint b (One mode step a) =
-  let line = if mode == SplineOnly then NoLine else From a (px a)
-      window = if mode == LinearOnly then NoSpline else Two a b
-      (nextLine, out) = pushLine step b line
-   in (Running step nextLine window, out)
-pushPoint point (Running step line window) =
-  let (nextLine, linearOut) = pushLine step point line
-      (nextWindow, splineOut) = pushSpline step point window
-   in (Running step nextLine nextWindow, linearOut ++ splineOut)
+  let line = if mode == SplineOnly then NoLine else Next (px a)
+      history = if mode == LinearOnly then NoSpline else OneBack a
+      (nextLine, out) = pushLine step a b line
+   in (Running step b nextLine history, out)
+pushPoint b (Running step a line history) =
+  let (nextLine, linearOut) = pushLine step a b line
+      (nextHistory, splineOut) = pushSpline step a b history
+   in (Running step b nextLine nextHistory, linearOut ++ splineOut)
 
-pushLine :: Rational -> Point -> Line -> (Line, [Output])
-pushLine _ _ NoLine = (NoLine, [])
-pushLine step b (From a start) =
+pushLine :: Rational -> Point -> Point -> Line -> (Line, [Output])
+pushLine _ _ _ NoLine = (NoLine, [])
+pushLine step a b (Next start) =
   let (next, out) = sample Linear (linearAt a b) step start (px b)
-   in (From b next, out)
+   in (Next next, out)
 
-pushSpline :: Rational -> Point -> Window -> (Window, [Output])
-pushSpline step point window = case window of
+pushSpline :: Rational -> Point -> Point -> History -> (History, [Output])
+pushSpline step c d history = case history of
   NoSpline -> (NoSpline, [])
-  Two a b -> (Three a b point, [])
-  Three a b c -> slide (px a) a b c
-  Full b c d start _ -> slide start b c d
+  OneBack b -> (TwoBack b c, [])
+  TwoBack a b -> slide a b (px a)
+  Full a b start _ -> slide a b start
  where
-  slide start a b c =
-    let curve = spline4 a b c point
+  slide a b start =
+    let curve = spline4 a b c d
         (next, out) = sample Spline curve step start (px c)
-     in (Full b c point next curve, out)
+     in (Full b c next curve, out)
 
 -- Линейный метод уже дошёл до последнего узла. У сплайна остаётся правый край.
 finish :: Stream -> Maybe [Output]
 finish Empty{} = Nothing
 finish One{} = Nothing
-finish (Running step _ window) = Just $ case window of
+finish (Running step end _ history) = Just $ case history of
   NoSpline -> []
-  Two a b -> remaining (linearAt a b) (px a) b
-  Three a b c -> remaining (spline3 a b c) (px a) c
-  Full _ _ d start curve -> remaining curve start d
+  OneBack a -> remaining (linearAt a end) (px a)
+  TwoBack a b -> remaining (spline3 a b end) (px a)
+  Full _ _ start curve -> remaining curve start
  where
-  remaining curve start end = snd (sample Spline curve step start (px end))
+  remaining curve start = snd (sample Spline curve step start (px end))
 
--- Считаем первую координату за границей, не проходя для этого весь список.
+-- Индекс первой точки за границей известен без обхода списка.
 sample :: Method -> Curve -> Rational -> Rational -> Rational -> (Rational, [Output])
 sample method curve step start limit
   | start > limit = (start, [])

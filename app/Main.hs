@@ -3,10 +3,11 @@ module Main (main) where
 import Control.Monad (unless, void)
 import Interpolation (Point (..))
 import Numeric qualified
-import Stream (Method (..), Mode (..), Output (..), Stream, finish, initial, pushPoint)
+import Stream (Method (..), Mode (..), Output (..), Stream, finish, initial, previousX, pushPoint)
 import System.Environment (getArgs)
 import System.Exit (die)
-import System.IO (BufferMode (LineBuffering), hSetBuffering, isEOF, stdout)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+import System.IO.Error (isEOFError, tryIOError)
 
 -- При одном и том же вводе методы могут дойти до разных x.
 data Printed = Printed {lastLinear :: Maybe Double, lastSpline :: Maybe Double}
@@ -16,25 +17,28 @@ main = do
   args <- getArgs
   stream <- either die pure (parseArgs args)
   hSetBuffering stdout LineBuffering
-  consume 1 Nothing stream (Printed Nothing Nothing)
+  consume 1 stream (Printed Nothing Nothing)
 
 -- Номер нужен только при ошибке. Без строгого счётчика копятся отложенные прибавления.
-consume :: Int -> Maybe Rational -> Stream -> Printed -> IO ()
-consume !lineNo previous stream printed = do
-  eof <- isEOF
-  if eof
-    then case finish stream of
-      Nothing -> die "ошибка: недостаточно точек"
-      Just out -> void (emit printed out)
-    else do
-      line <- getLine
-      case parseLine previous line of
-        Left reason -> die ("ошибка: строка " ++ show lineNo ++ ": " ++ reason)
-        -- Вычисляем новое состояние до печати, иначе оно удерживает начало списка.
-        Right point -> case pushPoint point stream of
-          (!next, out) -> do
-            printed' <- emit printed out
-            consume (lineNo + 1) (Just (px point)) next printed'
+consume :: Int -> Stream -> Printed -> IO ()
+consume !lineNo stream printed = do
+  input <- tryIOError getLine
+  case input of
+    Left err
+      | isEOFError err -> case finish stream of
+          Nothing -> die "ошибка: недостаточно точек"
+          Just out -> void (emit printed out)
+      | otherwise -> badLine ("не удалось прочитать ввод: " ++ show err)
+    Right line -> do
+      point <- either badLine pure (parseLine (previousX stream) line)
+      -- Вычисляем новое состояние до печати, иначе оно удерживает начало списка.
+      case pushPoint point stream of
+        (!next, out) -> do
+          printed' <- emit printed out
+          consume (lineNo + 1) next printed'
+ where
+  badLine :: String -> IO a
+  badLine reason = die ("ошибка: строка " ++ show lineNo ++ ": " ++ reason)
 
 emit :: Printed -> [Output] -> IO Printed
 emit printed [] = pure printed
@@ -44,8 +48,10 @@ emit printed (Output method x y : rest) = do
       (label, previous, next) = case method of
         Linear -> ("linear", lastLinear printed, printed{lastLinear = Just x'})
         Spline -> ("spline", lastSpline printed, printed{lastSpline = Just x'})
-  unless (finite x' && finite y' && maybe True (< x') previous) $
-    die "ошибка диапазона: результат не представим различимыми конечными Double"
+  unless (finite x' && finite y') $
+    die "ошибка диапазона: результат выходит за пределы Double"
+  unless (maybe True (< x') previous) $
+    die ("ошибка диапазона: соседние x для " ++ label ++ " совпадают в Double")
   putStrLn (label ++ ": " ++ show x' ++ " " ++ show y')
   emit next rest
 
@@ -54,12 +60,15 @@ finite z = not (isNaN z || isInfinite z)
 
 parseLine :: Maybe Rational -> String -> Either String Point
 parseLine previous line = case words line of
-  [rawX, rawY] -> case (parseNumber rawX, parseNumber rawY) of
-    (Just x, Just y)
-      | maybe True (< x) previous -> Right (Point x y)
-      | otherwise -> Left "абсцисса не возрастает"
-    _ -> Left "нужны два конечных числа"
+  [rawX, rawY] -> do
+    x <- number "x" rawX
+    y <- number "y" rawY
+    case previous of
+      Just old | x <= old -> Left "абсцисса не возрастает"
+      _ -> Right (Point x y)
   _ -> Left "нужны два числа"
+ where
+  number axis token = maybe (Left ("неверное число для " ++ axis)) Right (parseNumber token)
 
 parseArgs :: [String] -> Either String Stream
 parseArgs = go Nothing Nothing
