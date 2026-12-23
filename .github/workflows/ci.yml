@@ -41,14 +41,20 @@ jobs:
 
           printf '0 0\n1 1\n' >&"$input"
           expect 'linear: 0.0 0.0'
-          printf '3 3\n5 5\n' >&"$input"
+          printf '3 3\n' >&"$input"
           expect 'linear: 2.0 2.0'
+          printf '5 5\n' >&"$input"
           expect 'linear: 4.0 4.0'
           expect 'spline: 0.0 0.0'
           expect 'spline: 2.0 2.0'
           printf '7 1\n' >&"$input"
           expect 'linear: 6.0 3.0'
           expect 'spline: 4.0 4.45'
+          # Правый край должен остаться в окне, пока ввод открыт.
+          if IFS= read -r -t 0.2 early <&3; then
+            echo "Unexpected output before EOF: '$early'" >&2
+            exit 1
+          fi
           exec {input}>&-
           expect 'spline: 6.0 3.6'
           wait "$pid"
