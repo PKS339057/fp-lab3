@@ -9,7 +9,9 @@ slope :: Point -> Point -> Rational
 slope a b = (py b - py a) / (px b - px a)
 
 linearAt :: Point -> Point -> Curve
-linearAt a b x = py a + slope a b * (x - px a)
+linearAt a b =
+  let k = slope a b
+   in \x -> py a + k * (x - px a)
 
 -- mA и mB — вторые производные на концах отрезка.
 segment :: Point -> Point -> Rational -> Rational -> Curve
@@ -34,12 +36,15 @@ spline4 a b c d = curve
   p = px b - px a
   q = px c - px b
   r = px d - px c
+  u = slope a b
+  v = slope b c
+  w = slope c d
 
   -- В системе для mB и mC обе внедиагональные записи равны q.
   diagB = 2 * (p + q)
   diagC = 2 * (q + r)
-  rhsB = 6 * (slope b c - slope a b)
-  rhsC = 6 * (slope c d - slope b c)
+  rhsB = 6 * (v - u)
+  rhsC = 6 * (w - v)
   det = diagB * diagC - q * q
   mB = (rhsB * diagC - q * rhsC) / det
   mC = (diagB * rhsC - q * rhsB) / det
