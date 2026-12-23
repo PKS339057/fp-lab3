@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Monad (forM_, unless)
 import Interpolation (Curve, Point (..), linearAt, spline3, spline4)
-import Stream (Method (..), Mode (..), Output (..), finish, initial, pushPoint)
+import Stream (Method (..), Mode (..), Output (..), finish, initial, previousX, pushPoint)
 import System.Exit (die)
 
 main :: IO ()
@@ -33,32 +33,33 @@ checkStream name mode step rows atEOF = go (initial mode step) rows
   go state [] = check (name ++ ", EOF") atEOF (finish state)
   go state ((point, expected) : rest) = do
     let (next, actual) = pushPoint point state
-    check (name ++ ", после x = " ++ show (px point)) expected actual
+        label = name ++ ", после x = " ++ show (px point)
+    check (label ++ ", последний узел") (Just (px point)) (previousX next)
+    check label expected actual
     go next rest
 
 curves :: [IO ()]
 curves =
   [ checkCurve "отрезок" (linearAt (Point 0 0) (Point 3 9)) [(1, 3), (2, 6)]
-  , checkCurve
-      "три узла"
+  , -- На концах M = 0, в среднем узле M = -3/2.
+    checkCurve
+      "сплайн на трёх узлах"
       (spline3 (Point 0 0) (Point 1 1) (Point 3 0))
       [(0, 0), (1 / 2, 19 / 32), (1, 1), (2, 7 / 8), (3, 0)]
-  , -- Для трёх последовательных окон ниже пары вторых производных во внутренних узлах
-    -- равны (-3/22, 9/22), (15/11, -87/22) и (-198/47, 201/47).
+  , -- Внутренние M равны -3/22 и 9/22. При x = 3/2 их веса различны.
     checkCurve
-      "первое окно"
-      (spline4 a b c d)
-      [(0, 0), (1, 0), (2, (-3) / 44), (3, 0), (4, 35 / 88), (5, 1)]
-  , checkCurve "первый сдвиг" (spline4 b c d e) [(4, 101 / 88)]
-  , checkCurve "второй сдвиг" (spline4 c d e f) [(7, (-335) / 141), (8, 14 / 141)]
+      "узлы и все три участка сплайна"
+      (spline4 (Point 0 0) (Point 1 0) (Point 3 0) (Point 5 1))
+      [ (0, 0)
+      , (1 / 2, 3 / 352)
+      , (1, 0)
+      , (3 / 2, (-3) / 88)
+      , (2, (-3) / 44)
+      , (3, 0)
+      , (4, 35 / 88)
+      , (5, 1)
+      ]
   ]
- where
-  a = Point 0 0
-  b = Point 1 0
-  c = Point 3 0
-  d = Point 5 1
-  e = Point 6 (-2)
-  f = Point 9 4
 
 lin, spl :: Rational -> Rational -> Output
 lin = Output Linear
@@ -67,14 +68,14 @@ spl = Output Spline
 streams :: [IO ()]
 streams =
   [ checkStream "пустой вход" Both 1 [] Nothing
-  , checkStream "одна точка" LinearOnly 1 [(Point 1 1, [])] Nothing
-  , checkStream "одна точка" SplineOnly 1 [(Point 0 0, [])] Nothing
+  , checkStream "одна точка для прямой" LinearOnly 1 [(Point 1 1, [])] Nothing
+  , checkStream "одна точка для сплайна" SplineOnly 1 [(Point 0 0, [])] Nothing
   , checkStream
-      "хорда"
+      "сплайн по двум узлам даёт прямую только при EOF"
       SplineOnly
       1
-      [(Point 0 0, []), (Point 1 1, [])]
-      (Just [spl 0 0, spl 1 1])
+      [(Point 0 1, []), (Point 2 5, [])]
+      (Just [spl 0 1, spl 1 3, spl 2 5])
   , checkStream
       "три узла до EOF"
       SplineOnly
@@ -91,7 +92,7 @@ streams =
       ]
       (Just [])
   , checkStream
-      "четыре узла и EOF"
+      "сплайн воспроизводит прямую на неравных интервалах"
       SplineOnly
       1
       [ (Point 0 0, [])
@@ -111,7 +112,9 @@ streams =
       , (Point 7 1, [lin 6 3, lin 7 1, spl 4 (89 / 20), spl 5 5])
       ]
       (Just [spl 6 (18 / 5), spl 7 1])
-  , checkStream
+  , -- После первого и второго сдвигов внутренние M равны
+    -- (15/11, -87/22) и (-198/47, 201/47) соответственно.
+    checkStream
       "два сдвига на неравных интервалах"
       Both
       1
@@ -149,6 +152,20 @@ streams =
       LinearOnly
       10
       [(Point 0 0, []), (Point 1 1, [lin 0 0]), (Point 2 2, []), (Point 4 4, [])]
+      (Just [])
+  , -- Следующий x равен 4. К моменту его выдачи окно то же, что в примере с пятым узлом.
+    checkStream
+      "сдвиг окна без выдачи и возврат к сетке"
+      Both
+      6
+      [ (Point (-2) (-2), [])
+      , (Point (-1) (-1), [lin (-2) (-2)])
+      , (Point 0 0, [])
+      , (Point 1 1, [spl (-2) (-2)])
+      , (Point 3 3, [])
+      , (Point 5 5, [lin 4 4])
+      , (Point 7 1, [spl 4 (89 / 20)])
+      ]
       (Just [])
   , checkStream
       "дробный шаг и отрицательное начало"
